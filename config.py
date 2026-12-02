@@ -17,6 +17,9 @@ ATTACK_RATE      = 0.05    # 5% of frames are attack frames
  
 API_HOST = "127.0.0.1"
 API_PORT = 8000
+
+# Configurable freshness/replay window for incoming telemetry timestamps
+REPLAY_WINDOW_SECONDS: int = int(os.getenv("REPLAY_WINDOW_SECONDS", "5"))
  
 # Keys loaded from .env — never hardcode secrets
 AES_KEY_HEX  = os.getenv("AES_KEY_HEX",  "")
@@ -24,4 +27,16 @@ AES_KEY_HEX  = os.getenv("AES_KEY_HEX",  "")
 HMAC_KEY_HEX = os.getenv("HMAC_KEY_HEX", "")
  
 def get_aes_key()  -> bytes: return bytes.fromhex(AES_KEY_HEX)
-def get_hmac_key() -> bytes: return bytes.fromhex(HMAC_KEY_HEX)
+
+def get_hmac_key() -> bytes: 
+    """Return raw HMAC secret bytes from HMAC_KEY_HEX, raising clearly if unconfigured."""
+    # stripping whitespace in case .env has trailing newlines or spaces
+    raw_hex = (HMAC_KEY_HEX or "").strip()
+    if not raw_hex:
+        # fail fast rather than signing/verifying with an empty key
+        raise RuntimeError("HMAC_KEY_HEX is not set in environment or .env")
+    try:
+        # Convert hex string into raw bytes for hmac.new()
+        return bytes.fromhex(raw_hex)
+    except ValueError as exc:
+        raise RuntimeError("HMAC_KEY_HEX must be a valid hexadecimal string") from exc
