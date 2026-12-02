@@ -71,7 +71,7 @@ def test_attack_injection_invalid_type():
 def test_ml_threat_status():
     """
     Test the ML threat classifier endpoint (/api/v1/threats/status).
-    Validates that the intrusion detection engine returns a boolean status and confidence score.
+    Validates that the intrusion detection engine returns a boolean status and confidence score to indicate whether a threat is detected.
     """
     response = client.get("/api/v1/threats/status")
     assert response.status_code == 200

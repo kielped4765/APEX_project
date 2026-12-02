@@ -9,7 +9,7 @@ app.add_middleware(CORSMiddleware, allow_origins=['*'],     # Registers the CORS
 
 @app.on_event('startup')    # A FastAPI event decorator that registers the decorated asynchronous function to run automatically right when the server boots up.
 async def startup():        # Defines the asynchronous startup hook function.
-    get_engine() # creates tables on first run
+    get_engine() # creates tables on first run and starts project
 
 app.include_router(router)
 # Run: uvicorn api.main:app --reload --host 127.0.0.1 --port 8000

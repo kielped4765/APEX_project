@@ -2,6 +2,8 @@
 Real-time APEX Telemetry & Threat Dashboard (FastAPI Client)
 """
 
+import os
+
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -32,7 +34,9 @@ FEATURES = [
     'thrust_speed_ratio', 'climb_thrust_ratio', 'seq_delta', 'fuel_per_thrust'
 ]
 
-API_URL = "http://127.0.0.1:8000/api/telemetry/live?limit=50"
+API_URL = os.environ.get(
+    "API_URL", "http://127.0.0.1:8000/api/telemetry/live?limit=50"
+)
 
 # Fetch latest telemetry data from FastAPI backend
 try:

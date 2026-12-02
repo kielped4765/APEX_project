@@ -13,7 +13,7 @@ services:
     container_name: apex_api
 
     # Command to start the FastAPI server listening on all network interfaces on port
-    command: uvicorn api.main:app --host 0.0.0.0 --port 8000
+    command: python -m uvicorn api.main:app --host 0.0.0.0 --port 8000
 
     # mount local directory into container to enable real time code changes without rebuilding 
     volumes:
@@ -25,14 +25,14 @@ services:
 
     # Define environment variables inside the container for database connection
     environment:
-        - DATABASE_URL=sqlite:///./telenaeus.db
+      - DATABASE_URL=sqlite:///./telenaeus.db
 
-        healthcheck:
-          test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-          interval: 5s
-          timeout: 3s
-          retries: 3
-          start_period: 5s
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
 
     # --- SERVICE 2: Streamlit Visual Dashboard ---
   dashboard:
@@ -44,6 +44,9 @@ services:
     
     # Command to run the Streamlit frontend app on port 8501
     command: streamlit run dashboard/app.py --server.address=0.0.0.0 --server.port=8501
+
+    environment:
+      - API_URL=http://api:8000/api/telemetry/live?limit=50
     
     # Mount local directory into container for live updates
     volumes:
