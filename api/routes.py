@@ -127,8 +127,110 @@ async def ingest_telemetry(
         if quarantined:
             # Record that a packet from a quarantined sensor was blocked
             recrod_security_event(
-                
+                session=session,
+                event_type="QUARANTINED_DROP",
+                severity="HIGH",
+                description=(
+                    f"Blocked telemetry from quarantined sensor "
+                    f"'{clean_sensor_id}'."
+                ),
+                sensor_id=clean_sensor_id,
+                sequence_num=seq_hint,
             )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Sensor '{clean_sensor_id}' is currently quarantined."
+            )
+
+    # 2. Run timestamp freshness and HMAC-SHA256 signature verification (fail-closed)
+    auth_result = verify_telemetry_auth(
+        sensor_id=x_sensor_id,
+        timestamp_raw=x_timestamp,
+        signature_hex=x_signature,
+        raw_payload=raw_body,
+    )
+
+    if not auth_result.ok:
+        # Determines HTTP status code: 408 for stale/replay timestamps,
+        # 500 for config key error, 401 otherwise
+        if auth_result.reason == "REPLAY_DETECTED":
+            http_status = status.HTTP_408_REQUEST_TIMEOUT
+        elif auth_result.event_type == "CONFIG_ERROR":
+            http_status = status.HTTP_500_INTERNAL_SERVER_ERROR
+        else:
+            http_status = status.HTTP_401_UNAUTHORIZED
+
+        # Log a SecurtyEvent so incident response has an audit trail of the rejection
+        record_security_event(
+            session=session,
+            event_type=auth_result.event_type or "HMAC_MISMATCH",
+            severity=(
+                "HIGH"
+                if auth_result.event_type != "CONFIG_ERROR"
+                else "CRITICAL"
+            ),
+            description=(
+                f"Rejected telemetry ingest for sensor "
+                f"'{x_sensor_id or 'unknown'}': "
+                f"reason={auth_result.reason}, ts={x_timestamp}"
+            ),
+            sensor_id=x_sensor_id,
+            sequence_num=seq_hint,
+        )
+ 
+        raise HTTPException(
+            status_code=http_status,
+            detail=f"Telemetry authentication failed: {auth_result.reason}",
+        )
+
+    # 3. Parse and validate the JSON telemetry body after authentication succeeds
+    try:
+        decoded_json = json.loads(raw_body.decode("utf-8"))
+        payload = TelemetryIngestPayload.model_validate(decoded_json)
+    except Exception as exc:
+        # Log malformed/schema-invalid payload after auth passed
+        record_security_event(
+            session=session,
+            event_type="MALFORMED_PAYLOAD",
+            severity="MEDIUM",
+            description=(
+                f"Authenticated request from '{x_sensor_id}' "
+                f"failed payload validation: {exc}"
+            ),
+            sensor_id=x_sensor_id,
+            sequence_num=seq_hint,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"invalid telemetry payload: {exc}",
+        )
+
+    # 4. Persist verified telemetry record with sender attribution and hmac_verified=True
+    record = TelemetryRecord(
+        sequence_num=payload.sequence_num,
+        sensor_id=x_sensor_id.strip(),
+        hmac_verified=True,
+        sim_time_s=payload.sim_time_s,
+        altitude_m=payload.altitude_m,
+        airspeed_mps=payload.airspeed_mps,
+        vertical_speed=payload.vertical_speed,
+        pitch_rad=payload.yaw_rad,
+        engine_rpm=payload.engine_rpm,
+        thrust_n=payload.thrust_n,
+        fuel_flow_kgps=payload.fuel_flow_kgps,
+        fuel_mass_kg=payload.fuel_mass_kg,
+        g_load=payload.g_load,
+        threat_class=payload.threat_class
+        ml_confidence=payload.ml_confidence
+    )
+    session.add(record)
+    session.commit()
+    session.refresh(record)
+
+    return (
+        
+    )
+    
 
 @router.get("/telemetry/live", response_model=List[TelemetryResponse])  # Registers a GET endpoint at /api/telemetry/live thatyields a list of schema objects
 def get_live_telemetry(limit: int = 50, session: Session = Depends(get_db)):   # Defines the endpoint controller. It accepts an optional limit query parameter and injects an active database session using FastAPI's dependency injection.
