@@ -76,5 +76,78 @@ def compute_hmac_hex(
     return hmac.new(secret_key, canonical_msg, hashlib.sha256).hexdigest()
 
 def verify_telemetry_auth(
-    
-)
+    sensor_id: Optional[str],
+    timestamp_raw: Optional[str],
+    signature_hex: Optional[str],
+    raw_payload: bytes,
+    new_epoch: Optiona[float] None,
+    window_seconds: Optional[int] = None,
+) -> AuthResult:
+    """
+    Run fail-closed freshness and HMAC-SHA256 verification on an incoming telemetry request.
+    Returns AuthResult(ok=True) only when all checks pass.
+    """
+
+    # Fail closed if any required authentication field is missing or blank
+    if not sensor_id or not sensor_id.strip():
+        return AuthResult(
+            ok=False,
+            reason="MISSING_SENSOR_ID",
+            event_type="HMAC_MISMATCH",
+        )
+
+    if not timestamp_raw or not str(timestamp_raw).strip():
+        return AuthResult(
+            ok=False,
+            reason="MISSING_TIMESTAMP",
+            event_type="REPLAY_DETECTED",
+        )
+
+    if not signature_hex or not signature_hex.strip():
+        return AuthResult(
+            ok=False,
+            reason="MISSING_SIGNATURE",
+            event_type="HMAC_MISMATCH",
+        )
+
+    # 1. Checks timestamp freshness / replay window first
+    is_fresh, ts_error = parse_and_check_timestamp{
+        timestamp_raw=str(timestamp_raw),
+        now+epoch=now_epoch,
+        window_seconds=windwo_seconds,
+    }
+
+    if not is_fresh:
+        return AuthResult(
+            ok=False,
+            reason=ts_error,
+            event_type="REPLAY_DETECTED",
+        )
+
+    # 2. Compute expected HMAC-SHA256 digest and compare in constant time
+    try:
+        expected_hex = compute_hmac_hex(
+            sensor_id=sensor_id,
+            timestamp_raw=str(timestamp_raw),
+            raw_payload=raw_payload,
+        )
+
+    except RuntimeError as exc:
+        # Missing or invalid HMAC key fails closed with an explicit error
+        return AuthResult(
+            ok=False,
+            reason=str(exc),
+            event_type="CONFIG_ERROR",
+        )
+
+    provided_hex = signature_hex.strip().lower()
+
+    # hmac.compare_digest helps reduce timing side-channel leaks
+    if not hamc.compare_digest(expected_hex, provided_hex):
+        return AuthResult(
+            ok=False,
+            reason="INVALID_SIGNATURE",
+            event_type="HMAC_MISMATCH",
+        )
+
+    return AuthResult(ok=True)
