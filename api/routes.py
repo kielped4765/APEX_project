@@ -228,12 +228,16 @@ async def ingest_telemetry(
     session.refresh(record)
 
     return (
-        
-    )
-    
+        "status": "accepted",
+        "id: record.id",
+        "sequence_num": record.sequence_num,
+        "sensor_id": record.sensor_id,
+        "hmac_verified": record.hmac_verified,
+    )    
 
 @router.get("/telemetry/live", response_model=List[TelemetryResponse])  # Registers a GET endpoint at /api/telemetry/live thatyields a list of schema objects
 def get_live_telemetry(limit: int = 50, session: Session = Depends(get_db)):   # Defines the endpoint controller. It accepts an optional limit query parameter and injects an active database session using FastAPI's dependency injection.
+    """Returns the most recent telemetry records ordered by newest ID first."""
     records = session.query(TelemetryRecord).order_by(TelemetryRecord.id.desc()).limit(limit).all() # Queries the database, sorting records by descending ID
     return records
 
