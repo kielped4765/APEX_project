@@ -6,60 +6,58 @@ from typing import Optional
 
 import config
 
+
 @dataclass(frozen=True)
 class AuthResult:
-    """Structured result of freshness + HMAC-SHA256 verification"""
-    ok:bool
-    # "Stale or Skewed timestamp, invalid signature"
-    reason: Optional[str] = None 
-    # reply detected, hmac mismatch
-    event_type: Optional[str] = None
+    """Stores the outcome of checking timestamp freshness and HMAC-SHA256 authenticity."""
+    ok: bool                          # True only when timestamp and signature both pass
+    reason: Optional[str] = None      # Short code explaining why verification failed
+    event_type: Optional[str] = None  # Incident category for SecurityEvent logging
+
 
 def parse_and_check_timestamp(
     timestamp_raw: str,
     now_epoch: Optional[float] = None,
     window_seconds: Optional[int] = None,
 ) -> tuple[bool, Optional[str]]:
-    """ 
-    Verify that 'timestamp_raw' (Unix epoch seconds) is a valid number and falls within 
-    '[-window_seconds, +window_seconds]' of the current UTC epoch time.
     """
-    # Allow tests to inject a fixed clock via 'now_epoch'; otherwise use current UTC epoch seconds
+    Verify that `timestamp_raw` is a valid Unix timestamp within `[-window_seconds, +window_seconds]`
+    of the current UTC time so stale/replayed or heavily skewed packets are rejected.
+    """
+    # Allow tests to inject a fixed clock via `now_epoch`; otherwise use current UTC epoch seconds
     current_ts = time.time() if now_epoch is None else now_epoch
-    # Use 'window_seconds' if explicitly passed; otherwise read the configuration setting from config.py
+    # Use `window_seconds` if explicitly passed; otherwise read the setting from config.py
     allowed_window = config.REPLAY_WINDOW_SECONDS if window_seconds is None else window_seconds
 
-    # checking timestamp can be converted and isnt Nan or positive/negative infinity and is within the allowed window
     try:
-        # Parse incoming timestamp string (suchas "1234567.12") into a float
+        # Parse incoming timestamp string into a float
         pkt_ts = float(timestamp_raw)
     except (TypeError, ValueError):
-        # Reject non-numeric or missing-format timestamps
         return False, "INVALID_TIMESTAMP"
 
-    # In IEEE=754 floating point, NaN is the only value not equal to itself
+    # Reject NaN or infinite floats before comparing against the replay window
     if pkt_ts != pkt_ts or pkt_ts in (float("inf"), float("-inf")):
         return False, "INVALID_TIMESTAMP"
 
-    # Measure distance in either direction, (too old = replay/stale, too far ahead = clock skew/spoof) 
+    # Measure absolute difference so both old (replay) and far-future (skewed) timestamps are caught
     age_delta = abs(current_ts - pkt_ts)
     if age_delta > allowed_window:
         return False, "REPLAY_DETECTED"
 
     return True, None
 
+
 def build_canonical_message(sensor_id: str, timestamp_raw: str, raw_payload: bytes) -> bytes:
     """
-    Build a single deterministic byte sequence binding sender identity, timestamp, and raw payload.
-    Signing/verifying all three together stops attackers from swapping sensor IDs or timestamps.
+    Build a deterministic byte sequence binding sender identity, timestamp, and raw payload.
+    Signing/verifying all three together prevents attackers from swapping sensor IDs or timestamps.
     """
-
-    # strip outer whitespace on header fields so minor formatting differences don't cause issues
+    # Strip outer whitespace on header metadata and encode as UTF-8 bytes
     clean_sensor = sensor_id.strip()
     clean_ts = str(timestamp_raw).strip()
-    # encode header metadata as UTF-8 bytes with colons as field seperators.
-    header_bytes = f"{clean_sensor}:{clean_ts}".encode("utf-8")
+    header_bytes = f"{clean_sensor}:{clean_ts}:".encode("utf-8")
     return header_bytes + raw_payload
+
 
 def compute_hmac_hex(
     sensor_id: str,
@@ -67,87 +65,61 @@ def compute_hmac_hex(
     raw_payload: bytes,
     key: Optional[bytes] = None,
 ) -> str:
-    """ Compute a lowercase hexadecimal HMAC-SHA256 tag over the canonical message."""
-    # Load secret bytes via get_hmac)key() unless a test/caller passes an explicity key
+    """Compute a lowercase hexadecimal HMAC-SHA256 tag over the canonical message."""
+    # Load secret bytes via get_hmac_key() unless a test/caller passes an explicit key
     secret_key = config.get_hmac_key() if key is None else key
-    # Assemble the exact byte string that the sender signed
     canonical_msg = build_canonical_message(sensor_id, timestamp_raw, raw_payload)
-    # create an HMAC-SHA256 digest and return it as a lowercase hex string
+    # Generate HMAC-SHA256 hex digest
     return hmac.new(secret_key, canonical_msg, hashlib.sha256).hexdigest()
+
 
 def verify_telemetry_auth(
     sensor_id: Optional[str],
     timestamp_raw: Optional[str],
     signature_hex: Optional[str],
     raw_payload: bytes,
-    new_epoch: Optiona[float] None,
+    now_epoch: Optional[float] = None,
     window_seconds: Optional[int] = None,
 ) -> AuthResult:
     """
-    Run fail-closed freshness and HMAC-SHA256 verification on an incoming telemetry request.
-    Returns AuthResult(ok=True) only when all checks pass.
+    Execute fail-closed authentication and replay checks for an incoming telemetry packet.
+    Any missing field, stale timestamp, bad key, or signature mismatch fails cleanly.
     """
-
-    # Fail closed if any required authentication field is missing or blank
+    # Fail closed if sender ID is missing or blank
     if not sensor_id or not sensor_id.strip():
-        return AuthResult(
-            ok=False,
-            reason="MISSING_SENSOR_ID",
-            event_type="HMAC_MISMATCH",
-        )
+        return AuthResult(ok=False, reason="MISSING_SENSOR_ID", event_type="HMAC_MISMATCH")
 
+    # Fail closed if timestamp is missing or blank
     if not timestamp_raw or not str(timestamp_raw).strip():
-        return AuthResult(
-            ok=False,
-            reason="MISSING_TIMESTAMP",
-            event_type="REPLAY_DETECTED",
-        )
+        return AuthResult(ok=False, reason="MISSING_TIMESTAMP", event_type="REPLAY_DETECTED")
 
+    # Fail closed if signature header is missing or blank
     if not signature_hex or not signature_hex.strip():
-        return AuthResult(
-            ok=False,
-            reason="MISSING_SIGNATURE",
-            event_type="HMAC_MISMATCH",
-        )
+        return AuthResult(ok=False, reason="MISSING_SIGNATURE", event_type="HMAC_MISMATCH")
 
-    # 1. Checks timestamp freshness / replay window first
-    is_fresh, ts_error = parse_and_check_timestamp{
+    # Check timestamp freshness against the replay window first
+    is_fresh, ts_reason = parse_and_check_timestamp(
         timestamp_raw=str(timestamp_raw),
-        now+epoch=now_epoch,
-        window_seconds=windwo_seconds,
-    }
-
+        now_epoch=now_epoch,
+        window_seconds=window_seconds,
+    )
     if not is_fresh:
-        return AuthResult(
-            ok=False,
-            reason=ts_error,
-            event_type="REPLAY_DETECTED",
-        )
+        return AuthResult(ok=False, reason=ts_reason, event_type="REPLAY_DETECTED")
 
-    # 2. Compute expected HMAC-SHA256 digest and compare in constant time
+    # Compute expected HMAC-SHA256 digest using the configured key and raw request bytes
     try:
         expected_hex = compute_hmac_hex(
             sensor_id=sensor_id,
             timestamp_raw=str(timestamp_raw),
             raw_payload=raw_payload,
         )
-
     except RuntimeError as exc:
-        # Missing or invalid HMAC key fails closed with an explicit error
-        return AuthResult(
-            ok=False,
-            reason=str(exc),
-            event_type="CONFIG_ERROR",
-        )
+        # Fail closed if HMAC_KEY_HEX is missing or invalid
+        return AuthResult(ok=False, reason=str(exc), event_type="CONFIG_ERROR")
 
+    # Normalize incoming signature and compare in constant time to mitigate timing side channels
     provided_hex = signature_hex.strip().lower()
-
-    # hmac.compare_digest helps reduce timing side-channel leaks
-    if not hamc.compare_digest(expected_hex, provided_hex):
-        return AuthResult(
-            ok=False,
-            reason="INVALID_SIGNATURE",
-            event_type="HMAC_MISMATCH",
-        )
+    if not hmac.compare_digest(expected_hex, provided_hex):
+        return AuthResult(ok=False, reason="INVALID_SIGNATURE", event_type="HMAC_MISMATCH")
 
     return AuthResult(ok=True)
