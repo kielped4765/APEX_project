@@ -1,10 +1,17 @@
+from datetime import datetime, timezone
+from pathlib import Path
 import sys
 import json
 import time
 import urllib.error
 import urllib.request
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 import config
+from database.models import QuarantinedSensor, SecurityEvent, TelemetryRecord, get_session
 from security.auth import compute_hmac_hex
 
 BASE_URL = f"http://{config.API_HOST}:{config.API_PORT}/api/telemetry/ingest"
@@ -46,6 +53,55 @@ def send_signed_request(
         # Return HTTP error status and body so expected 401/403/408 rejections can be checked
         return exc.code, exc.read().decode("utf-8")
 
+def set_sensor_quarantine(
+        sensor_id: str,
+        active: bool,
+        reason: str = "TEST_CONTAINMENT",
+        event_id: int | None = None,
+) -> None:
+    """Create or update a QuarantinedSensor record for deterministic containment testing"""
+    # Toggle is_active is quarantined_sensors so containment and release can be verified
+    with get_session() as db:
+        row = db.query(QuarantinedSensor).filter(QuarantinedSensor.sensor_id == sensor_id).first()
+        if row is None:
+            row = QuarantinedSensor(
+                sensor_id=sensor_id,
+                reason=reason,
+                event_id=event_id,
+                is_active=active,
+                quarantined_at=datetime.now(timezone.utc),
+                released_at=None if active else datetime.now(timezone.utc),
+            )
+            db.add(row)
+        else:
+            row.is_active = active
+            row.reason = reason
+            if event_id is not None:
+                row.event_id = event_id
+            if active:
+                row.quarantined_at = datetime.now(timezone.utc)
+                row.released_at = None
+            else:
+                row.released_at = datetime.now(timezone.utc)
+        db.commit()
+
+def inspect_security_state(sensor_id: str) -> None:
+    """Print telemetry count, quarantine state, and security_events for verification"""
+    # Query SQLite tables directly to confirm persistence and incident logging behavior
+    with get_session() as db:
+        telemetry_count = db.query(TelemetryRecord).filter(TelemetryRecord.sensor_id == sensor_id).count()
+        q_row = db.query(QuarantinedSensor).filter(QuarantinedSensor.sensor_id == sensor_id).first()
+        events = (
+            db.query(SecurityEvent)
+            .filter(SecurityEvent.sensor_id == sensor_id)
+            .order_by(SecurityEvent.id.asc())
+            .all()
+        )
+        q_status = None if q_row is None else (q_row.is_active, q_row.reason)
+        event_summary = [(e.id, e.event_type, e.severity, e.status) for e in events]
+    print(f"    DB check [{sensor_id}]: telemetry_rows={telemetry_count}, quarantine={q_status}")
+    print(f"    SecurityEvent rows [{sensor_id}]: {event_summary}")
+    
 def main() -> None:
     now_str = f"{time.time():.3f}"
     sample_payload = {
@@ -77,5 +133,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
- 
