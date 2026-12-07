@@ -131,5 +131,36 @@ def main() -> None:
     status, body = send_signed_request("flight-sim-01", stale_ts, stale_payload)
     print(f"[3] Stale/replay timestamp -> HTTP {status}: {body}")
 
+    # Define target sensor ID and payload template for the containment and release checks
+    sensor_id = "flight-sim-01"
+    base_payload = sample_payload
+
+    # 4. Quarantined sensor with valid timestamp and HMAC -> expect HTTP 403
+    # and a QUARANTINED_DROP secruity event
+    set_sensor_quarantine(sensor_id, active=True, reason="CONTAINMENT_TEST")
+    try:
+        quarantined_payload = {**base_payload, "sequence_num": 104}
+        ststus, body = send_signed_request(
+            sensor_id,
+            f"{time.time():.3f}",
+            quarantined_payload,
+        )
+        print(f"[4] Quarantined sensor -> HTTP {status}: {body}")
+        inspect_security_state(sensor_id)
+    finally:
+        # Always clear test quarantine so subsequent runs or live traffic are not left blocked
+        set_sensor_quarantine(sensor_id, active=False, reason="TEST_CLEARED")
+
+    # 5. Post-release valid packet from previously quarantined sensor -> expect HTTP 201
+    recovered_payload = {**base_payload, "sequence_num": 105}
+    status, body = send_signed_request(
+        sensor_id,
+        f"{time.time():.3f}",
+        recovered_payload,
+    )
+
+    print(f"[5] Post-release valid packet -> HTTP {status}: {body}")
+    inspect_security_state(sensor_id)
+
 if __name__ == "__main__":
     main()
