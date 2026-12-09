@@ -57,7 +57,6 @@ def set_sensor_quarantine(
         sensor_id: str,
         active: bool,
         reason: str = "TEST_CONTAINMENT",
-        event_id: int | None = None,
 ) -> None:
     """Create or update a QuarantinedSensor record for deterministic containment testing"""
     # Toggle is_active is quarantined_sensors so containment and release can be verified
@@ -67,7 +66,6 @@ def set_sensor_quarantine(
             row = QuarantinedSensor(
                 sensor_id=sensor_id,
                 reason=reason,
-                event_id=event_id,
                 is_active=active,
                 quarantined_at=datetime.now(timezone.utc),
                 released_at=None if active else datetime.now(timezone.utc),
@@ -76,8 +74,6 @@ def set_sensor_quarantine(
         else:
             row.is_active = active
             row.reason = reason
-            if event_id is not None:
-                row.event_id = event_id
             if active:
                 row.quarantined_at = datetime.now(timezone.utc)
                 row.released_at = None
@@ -140,7 +136,7 @@ def main() -> None:
     set_sensor_quarantine(sensor_id, active=True, reason="CONTAINMENT_TEST")
     try:
         quarantined_payload = {**base_payload, "sequence_num": 104}
-        ststus, body = send_signed_request(
+        status, body = send_signed_request(
             sensor_id,
             f"{time.time():.3f}",
             quarantined_payload,
