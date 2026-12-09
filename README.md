@@ -216,6 +216,32 @@ cmake --build build --parallel
 
 The executables are written under `build/bin/`. The engine and broker use shared memory and a Unix-domain socket; building them does not automatically connect them to the Python Compose services.
 
+## Cybersecurity Controls & Ingestion Verification
+
+The telemetry ingestion endpoint (`POST /api/telemetry/ingest`) enforces cryptographic sender authentication, replay protection, active sensor containment, and strict schema validation before persisting records to SQLite (`TelemetryRecord`, `SecurityEvent`, `QuarantinedSensor`).
+
+### Security & Incident Response Contracts
+
+| Check | Condition | HTTP Status | Audit & State Behavior |
+| :--- | :--- | :---: | :--- |
+| **Valid Telemetry** | Fresh timestamp + valid HMAC-SHA256 + valid schema | `201` | Inserts `TelemetryRecord` row |
+| **Authentication Failure** | Missing or invalid `X-Signature` | `401` | Logs `HMAC_MISMATCH` (`HIGH` / `OPEN`) in `SecurityEvent` |
+| **Replay Protection** | `X-Timestamp` outside `REPLAY_WINDOW_SECONDS` | `408` | Logs `REPLAY_DETECTED` (`HIGH` / `OPEN`) in `SecurityEvent` |
+| **Active Containment** | Sensor marked active in `QuarantinedSensor` | `403` | Drops packet, freezes `TelemetryRecord` count, logs `QUARANTINED_DROP` |
+| **Post-Release Recovery** | Sensor released (`is_active=False`) + valid packet | `201` | Restores normal ingestion and inserts `TelemetryRecord` |
+| **Payload & Schema Integrity** | Malformed JSON syntax or invalid field types | `422` | Rejects request via Pydantic validation without writing telemetry |
+
+### Running the Regression & Security Suite
+
+Start the FastAPI service in one terminal:
+
+```bash
+uvicorn main:app --host 127.0.0.1 --port 8000
+
+Then in another terminal:
+
+PYTHONPATH=. python tests/test_ingest.py
+
 ## Troubleshooting
 
 - **`docker compose` cannot connect to Docker:** Start Docker Desktop and confirm its WSL integration is enabled for your Linux distribution.
